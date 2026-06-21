@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>실시간 협업 화이트보드</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/fabric.js/5.3.1/fabric.min.js"></script>
+    <style>
+        body { margin: 0; padding: 0; background-color: #f0f2f5; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; overflow: hidden; user-select: none; }
+
+        /* 상단 툴바 스타일 */
+        #toolbar { height: 60px; background-color: #ffffff; box-shadow: 0 2px 10px rgba(0,0,0,0.1); display: flex; align-items: center; justify-content: space-between; padding: 0 20px; box-sizing: border-box; position: relative; z-index: 100; }
+        .tool-group { display: flex; gap: 8px; align-items: center; }
+        button, select { padding: 8px 14px; border: 1px solid #ced4da; border-radius: 6px; background-color: #fff; cursor: pointer; font-weight: 600; font-size: 14px; transition: all 0.2s; }
+        button:hover { background-color: #f1f3f5; border-color: #b1b5ba; }
+        button.active { background-color: #007bff; color: white; border-color: #007bff; }
+
+        /* 컬러 선택기 (포스트잇 · 펜 · 형광펜 공용) */
+        .color-picker { display: flex; gap: 5px; align-items: center; margin-left: 5px; }
+        .color-dot { width: 22px; height: 22px; border-radius: 50%; cursor: pointer; border: 1px solid rgba(0,0,0,0.15); transition: transform 0.1s; }
+        .color-dot:hover { transform: scale(1.15); }
+        .color-dot.selected { outline: 2px solid #212529; outline-offset: 2px; }
+        .toolbar-label { font-size: 12px; color: #868e96; margin-right: 2px; }
+        .divider { width: 1px; height: 28px; background: #e0e0e0; margin: 0 4px; }
+
+        /* 실시간 학생 커서 레이어 */
+        #cursor-container { position: absolute; top: 60px; left: 0; width: 100vw; height: calc(100vh - 60px); pointer-events: none; z-index: 50; overflow: hidden; }
+        .fake-cursor { position: absolute; width: 12px; height: 12px; background-color: red; border-radius: 50%; pointer-events: none; transform: translate(-50%, -50%); transition: left 0.1s linear, top 0.1s linear; }
+        .fake-cursor .name-tag { position: absolute; left: 15px; top: -5px; background: rgba(0,0,0,0.7); color: white; padding: 2px 6px; border-radius: 4px; font-size: 11px; white-space: nowrap; }
+
+        /* 캔버스 영역 */
+        #canvas-container { position: relative; width: 100vw; height: calc(100vh - 60px); }
+        #grid-overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; background-image: radial-gradient(#ced4da 1px, transparent 1px); background-size: 24px 24px; display: none; z-index: 1; }
+
+        /* 경고 및 잠금 표시 */
+        #lock-banner { position: absolute; top: 70px; left: 50%; transform: translateX(-50%); background-color: #dc3545; color: white; padding: 10px 20px; border-radius: 20px; font-weight: bold; box-shadow: 0 4px 10px rgba(0,0,0,0.2); z-index: 200; display: none; }
+        #config-banner { position: fixed; top: 0; left: 0; right: 0; z-index: 9999; background: #dc3545; color: #fff; font: 600 13px/1.5 'Segoe UI', sans-serif; text-align: center; padding: 9px 12px; display: none; }
+    </style>
+</head>
+<body>
+
+    <div id="toolbar">
+        <div class="tool-group">
+            <button id="btn-select" class="active">선택/이동</button>
+            <button id="btn-draw">펜 그리기</button>
+            <button id="btn-highlighter">형광펜</button>
+            <div id="draw-colors" class="color-picker" style="display: none;">
+                <div class="divider"></div>
+                <div class="color-dot" style="background: #343a40;" data-color="#343a40"></div>
+                <div class="color-dot" style="background: #e03131;" data-color="#e03131"></div>
+                <div class="color-dot" style="background: #1971c2;" data-color="#1971c2"></div>
+                <div class="color-dot" style="background: #2f9e44;" data-color="#2f9e44"></div>
+                <div class="color-dot" style="background: #f76707;" data-color="#f76707"></div>
+                <div class="color-dot" style="background: #9c36b5;" data-color="#9c36b5"></div>
+                <div class="color-dot" style="background: #ffd60a;" data-color="#ffd60a"></div>
+                <div class="divider"></div>
+            </div>
+            <button id="btn-delete" style="color: #dc3545;">선택 삭제</button>
+        </div>
+
+        <div class="tool-group">
+            <button id="btn-add-note">＋ 포스트잇</button>
+            <div id="note-colors" class="color-picker">
+                <div class="color-dot" style="background: #ffeb3b;" data-color="#ffeb3b"></div>
+                <div class="color-dot" style="background: #a8ffb2;" data-color="#a8ffb2"></div>
+                <div class="color-dot" style="background: #a2e8ff;" data-color="#a2e8ff"></div>
+                <div class="color-dot" style="background: #ffb3ff;" data-color="#ffb3ff"></div>
+            </div>
+            <input type="file" id="file-upload" style="display: none;" accept="image/*">
+            <button id="btn-image-trigger">📷 이미지 삽입</button>
+        </div>
+
+        <div class="tool-group">
+            <button id="btn-prev-page">◀</button>
+            <span id="page-indicator" style="font-weight: bold; font-size: 14px;">1 / 1 페이지</span>
+            <button id="btn-next-page">▶</button>
+            <button id="btn-add-page" title="새 페이지 추가">＋페이지</button>
+            <button id="btn-toggle-grid">격자 배경</button>
+        </div>
+
+        <div class="tool-group">
+            <input type="text" id="user-name" placeholder="이름 입력" style="width: 80px; padding: 6px; border-radius: 4px; border:1px solid #ccc;" value="익명 학생">
+            <button id="btn-lock" style="border-color: #dc3545; color: #dc3545; display:none;">🔒 강사 화면잠금</button>
+            <button id="btn-export" style="background-color: #28a745; color: white;">💾 PNG 저장</button>
+            <button id="btn-clear" style="background-color: #6c757d; color: white;">전체 초기화</button>
+        </div>
+    </div>
+
+    <div id="config-banner"></div>
+    <div id="lock-banner">🔒 강사가 화면을 잠갔습니다. 읽기만 가능합니다.</div>
+    <div id="cursor-container"></div>
+
+    <div id="canvas-container">
+        <div id="grid-overlay"></div>
+        <canvas id="main-canvas"></canvas>
+    </div>
+
+    <script type="module">
+        // ── Firebase (실시간 동기화 백엔드) ──────────────────────────────
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js";
+        import {
+            getDatabase, ref, set, onValue, onDisconnect, runTransaction
+        } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-database.js";
+        import {
+            getAuth, signInAnonymously, onAuthStateChanged
+        } from "https://www.gstatic.com/firebasejs/10.12.5/firebase-auth.js";
+        import { firebaseConfig } from "./firebase-config.js";
+
+        const WB = 'whiteboard';                 // 모든 보드 데이터가 들어가는 루트 경로
+        const CLIENT_ID = 'c_' + Math.random().toString(36).slice(2, 10);
+        // 배포: /admin 경로 → 강사. 로컬 테스트: #admin 또는 ?admin 도 강사로 인정.
+        const isInstructor =
+            /(^|\/)admin\/?$/.test(location.pathname) ||
+            location.hash.toLowerCase().includes('admin') ||
+            new URLSearchParams(location.search).has('admin');
+
+        // ── 상태 ─────────────────────────────────────────────────────────
+        let canvas;
+        let isImporting = false;     // 원격 데이터 로드 중 내부 이벤트 재전송 방지
+        let currentPage = 1;
+        let totalPages = 1;
+        let isLockedStatus = false;
+        let selectedNoteColor = '#ffeb3b';
+        let penColor = '#343a40';
+        let highlighterColor = '#ffd60a';
+        let activeDrawMode = null;   // 'pen' | 'highlighter' | null
+
+        let db = null, auth = null, fbReady = false, pageUnsub = null;
+
+        const cursorContainer = document.getElementById('cursor-container');
+
+        // hex(#rrggbb) → rgba 문자열 (형광펜 반투명용)
+        function hexToRgba(hex, alpha) {
+            const h = hex.replace('#', '');
+            const r = parseInt(h.substring(0, 2), 16);
+            const g = parseInt(h.substring(2, 4), 16);
+            const b = parseInt(h.substring(4, 6), 16);
+            return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+        }
+
+        function configUnset() {
+            return !firebaseConfig || !firebaseConfig.databaseURL ||
+                   firebaseConfig.databaseURL.includes('여기에');
+        }
+
+        // ── 캔버스 초기화 ──────────────────────────────────────────────────
+        function buildCanvas() {
+            canvas = new fabric.Canvas('main-canvas', {
+                width: window.innerWidth,
+                height: window.innerHeight - 60,
+                isDrawingMode: false
+            });
+            fabric.Object.prototype.objectCaching = false;
+
+            canvas.on('object:added', pushCanvas);
+            canvas.on('object:modified', pushCanvas);
+            canvas.on('object:removed', pushCanvas);
+
+            // 마우스 이동 → 내 커서 위치를 (간격 두고) 공유
+            let lastCursor = 0;
+            canvas.on('mouse:move', (opt) => {
+                if (!opt.pointer || !fbReady) return;
+                const now = Date.now();
+                if (now - lastCursor < 60) return;
+                lastCursor = now;
+                const name = document.getElementById('user-name').value || '익명';
+                set(ref(db, `${WB}/cursors/${CLIENT_ID}`), {
+                    x: Math.round(opt.pointer.x), y: Math.round(opt.pointer.y), name
+                });
+            });
+        }
+
+        // ── 내 캔버스 → Firebase 로 저장 (현재 페이지) ─────────────────────
+        function pushCanvas() {
+            if (isImporting || !fbReady) return;
+            const objs = canvas.toObject(['id', 'selectable', 'editable', 'isNote']).objects;
+            set(ref(db, `${WB}/pages/${currentPage}`), {
+                data: JSON.stringify(objs),
+                writer: CLIENT_ID
+            });
+        }
+
+        // ── Firebase 데이터 → 캔버스 렌더링 ───────────────────────────────
+        function loadCanvasData(objectsArray) {
+            isImporting = true;
+            canvas.clear();
+            if (objectsArray && objectsArray.length > 0) {
+                fabric.util.enlivenObjects(objectsArray, (enlivenedObjects) => {
+                    enlivenedObjects.forEach((obj) => {
+                        if (isLockedStatus) {
+                            obj.selectable = false;
+                            if (obj.type === 'textbox') obj.editable = false;
+                        }
+                        canvas.add(obj);
+                    });
+                    canvas.renderAll();
+                    isImporting = false;
+                });
+            } else {
+                canvas.renderAll();
+                isImporting = false;
+            }
+        }
+
+        function updatePageIndicator() {
+            document.getElementById('page-indicator').innerText = `${currentPage} / ${totalPages} 페이지`;
+        }
+
+        // ── 페이지 이동 (현재 페이지 데이터 구독을 갈아끼움) ────────────────
+        function listenToPage(n) {
+            if (pageUnsub) { pageUnsub(); pageUnsub = null; }
+            pageUnsub = onValue(ref(db, `${WB}/pages/${n}`), (snap) => {
+                const val = snap.val();
+                if (val && val.writer === CLIENT_ID) return; // 내가 쓴 건 다시 안 불러옴
+                const objs = (val && val.data) ? JSON.parse(val.data) : [];
+                loadCanvasData(objs);
+            });
+        }
+
+        function goToPage(n) {
+            if (n < 1) n = 1;
+            if (n > totalPages) n = totalPages;
+            currentPage = n;
+            updatePageIndicator();
+            if (fbReady) listenToPage(n);
+        }
+
+        // ── 잠금 UI ────────────────────────────────────────────────────────
+        function handleLockUI() {
+            const banner = document.getElementById('lock-banner');
+            if (isLockedStatus) {
+                banner.style.display = 'block';
+                canvas.isDrawingMode = false;
+                document.getElementById('btn-lock').classList.add('active');
+            } else {
+                banner.style.display = 'none';
+                document.getElementById('btn-lock').classList.remove('active');
+            }
+        }
+
+        // ── 원격 커서 렌더링 ────────────────────────────────────────────────
+        function renderCursors(all) {
+            const seen = new Set();
+            Object.keys(all).forEach((id) => {
+                if (id === CLIENT_ID) return;
+                seen.add(id);
+                const c = all[id];
+                let el = document.getElementById(`cursor-${id}`);
+                if (!el) {
+                    el = document.createElement('div');
+                    el.id = `cursor-${id}`;
+                    el.className = 'fake-cursor';
+                    el.innerHTML = `<div class="name-tag"></div>`;
+                    cursorContainer.appendChild(el);
+                }
+                el.style.left = `${c.x}px`;
+                el.style.top = `${c.y}px`;
+                el.querySelector('.name-tag').innerText = c.name || '익명';
+            });
+            // 사라진 커서 DOM 정리
+            cursorContainer.querySelectorAll('.fake-cursor').forEach((el) => {
+                if (!seen.has(el.id.replace('cursor-', ''))) el.remove();
+            });
+        }
+
+        // ── 인증 후 실시간 구독 시작 ──────────────────────────────────────
+        function startSync() {
+            fbReady = true;
+
+            // 잠금 상태
+            onValue(ref(db, `${WB}/isLocked`), (snap) => {
+                isLockedStatus = !!snap.val();
+                handleLockUI();
+                canvas.forEachObject((obj) => {
+                    obj.selectable = !isLockedStatus;
+                    if (obj.type === 'textbox') obj.editable = !isLockedStatus;
+                });
+                canvas.renderAll();
+            });
+
+            // 총 페이지 수
+            onValue(ref(db, `${WB}/totalPages`), (snap) => {
+                totalPages = snap.val() || 1;
+                if (currentPage > totalPages) goToPage(totalPages);
+                else updatePageIndicator();
+            });
+
+            // 모든 커서
+            onValue(ref(db, `${WB}/cursors`), (snap) => renderCursors(snap.val() || {}));
+            onDisconnect(ref(db, `${WB}/cursors/${CLIENT_ID}`)).remove();
+
+            // 현재 페이지 데이터 구독
+            listenToPage(currentPage);
+        }
+
+        // ── 버튼/UI 이벤트 ─────────────────────────────────────────────────
+        function initUIEvents() {
+            const btnSelect = document.getElementById('btn-select');
+            const btnDraw = document.getElementById('btn-draw');
+            const btnHighlighter = document.getElementById('btn-highlighter');
+            const drawColors = document.getElementById('draw-colors');
+
+            function resetModeButtons() {
+                btnSelect.classList.remove('active');
+                btnDraw.classList.remove('active');
+                btnHighlighter.classList.remove('active');
+                canvas.isDrawingMode = false;
+                activeDrawMode = null;
+                drawColors.style.display = 'none';
+            }
+
+            function applyDrawBrush() {
+                if (activeDrawMode === 'pen') {
+                    canvas.freeDrawingBrush.color = penColor;
+                    canvas.freeDrawingBrush.width = 4;
+                } else if (activeDrawMode === 'highlighter') {
+                    canvas.freeDrawingBrush.color = hexToRgba(highlighterColor, 0.4);
+                    canvas.freeDrawingBrush.width = 20;
+                }
+            }
+
+            function refreshDrawPalette() {
+                if (!activeDrawMode) { drawColors.style.display = 'none'; return; }
+                drawColors.style.display = 'flex';
+                const current = activeDrawMode === 'pen' ? penColor : highlighterColor;
+                drawColors.querySelectorAll('.color-dot').forEach((dot) => {
+                    dot.classList.toggle('selected', dot.getAttribute('data-color') === current);
+                });
+            }
+
+            btnSelect.addEventListener('click', () => {
+                resetModeButtons();
+                btnSelect.classList.add('active');
+            });
+            btnDraw.addEventListener('click', () => {
+                if (isLockedStatus) return;
+                resetModeButtons();
+                btnDraw.classList.add('active');
+                canvas.isDrawingMode = true;
+                activeDrawMode = 'pen';
+                applyDrawBrush();
+                refreshDrawPalette();
+            });
+            btnHighlighter.addEventListener('click', () => {
+                if (isLockedStatus) return;
+                resetModeButtons();
+                btnHighlighter.classList.add('active');
+                canvas.isDrawingMode = true;
+                activeDrawMode = 'highlighter';
+                applyDrawBrush();
+                refreshDrawPalette();
+            });
+            drawColors.querySelectorAll('.color-dot').forEach((dot) => {
+                dot.addEventListener('click', () => {
+                    const color = dot.getAttribute('data-color');
+                    if (activeDrawMode === 'pen') penColor = color;
+                    else if (activeDrawMode === 'highlighter') highlighterColor = color;
+                    applyDrawBrush();
+                    refreshDrawPalette();
+                });
+            });
+
+            // 객체 삭제 (버튼 · Del/Backspace 키 공용)
+            function deleteSelected() {
+                if (isLockedStatus) return;
+                const activeObjects = canvas.getActiveObjects();
+                if (activeObjects.length > 0) {
+                    activeObjects.forEach((obj) => canvas.remove(obj));
+                    canvas.discardActiveObject().renderAll();
+                }
+            }
+            document.getElementById('btn-delete').addEventListener('click', deleteSelected);
+            document.addEventListener('keydown', (e) => {
+                if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+                const el = document.activeElement;
+                const typing = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
+                if (typing) return;
+                if (canvas.getActiveObjects().length === 0) return;
+                e.preventDefault();
+                deleteSelected();
+            });
+
+            // 포스트잇 컬러 선택
+            const noteColors = document.getElementById('note-colors');
+            noteColors.querySelectorAll('.color-dot').forEach((dot) => {
+                dot.addEventListener('click', () => {
+                    selectedNoteColor = dot.getAttribute('data-color');
+                    noteColors.querySelectorAll('.color-dot').forEach((d) => d.classList.remove('selected'));
+                    dot.classList.add('selected');
+                });
+                if (dot.getAttribute('data-color') === selectedNoteColor) dot.classList.add('selected');
+            });
+
+            // 포스트잇 생성 — 색지(Rect) + 글자(Textbox) 그룹
+            const NOTE_PLACEHOLDER = '여기에 의견을 입력하세요\n(더블클릭)';
+            const NOTE_W = 210, NOTE_H = 150, NOTE_PAD = 18;
+            const INK = '#41402c', INK_HINT = '#8a855f';
+
+            document.getElementById('btn-add-note').addEventListener('click', () => {
+                if (isLockedStatus) return;
+                const left = Math.random() * 360 + 80;
+                const top = Math.random() * 200 + 60;
+                const tilt = (Math.random() < 0.5 ? -1 : 1) * (Math.random() * 3 + 2);
+
+                const paper = new fabric.Rect({
+                    left, top, width: NOTE_W, height: NOTE_H,
+                    fill: selectedNoteColor, rx: 8, ry: 8,
+                    originX: 'left', originY: 'top',
+                    shadow: new fabric.Shadow({ color: 'rgba(0,0,0,0.28)', blur: 14, offsetX: 4, offsetY: 7 })
+                });
+                const text = new fabric.Textbox(NOTE_PLACEHOLDER, {
+                    left: left + NOTE_PAD, top: top + NOTE_PAD, width: NOTE_W - NOTE_PAD * 2,
+                    fontSize: 17, lineHeight: 1.4,
+                    fontFamily: '"Segoe UI", "Malgun Gothic", sans-serif',
+                    fill: INK_HINT, textAlign: 'left',
+                    originX: 'left', originY: 'top',
+                    splitByGrapheme: true, selectable: false, evented: false
+                });
+                const note = new fabric.Group([paper, text], {
+                    isNote: true, hasControls: true, hasBorders: true,
+                    cornerColor: '#007bff', cornerSize: 8, transparentCorners: false
+                });
+                note.set('angle', tilt);
+
+                canvas.add(note);
+                canvas.setActiveObject(note);
+                canvas.renderAll();
+            });
+
+            function getNoteTextbox(note) {
+                return note.getObjects ? note.getObjects().find((o) => o.type === 'textbox') : null;
+            }
+            function getNotePaper(note) {
+                return note.getObjects ? note.getObjects().find((o) => o.type === 'rect') : null;
+            }
+
+            // 더블클릭 → 메모지 위 입력창으로 편집
+            function editNote(note) {
+                if (isLockedStatus) return;
+                const tb = getNoteTextbox(note);
+                if (!tb) return;
+                const isPlaceholder = (tb.text === NOTE_PLACEHOLDER);
+                const paperFill = (getNotePaper(note) || {}).fill || '#ffeb3b';
+
+                const b = note.getBoundingRect();
+                const cRect = canvas.getElement().getBoundingClientRect();
+                const ta = document.createElement('textarea');
+                ta.value = isPlaceholder ? '' : tb.text;
+                ta.style.cssText =
+                    'position:absolute;' +
+                    'left:' + (cRect.left + window.scrollX + b.left + 6) + 'px;' +
+                    'top:' + (cRect.top + window.scrollY + b.top + 6) + 'px;' +
+                    'width:' + (b.width - 12) + 'px;' +
+                    'height:' + (b.height - 12) + 'px;' +
+                    'z-index:300;border:none;outline:2px solid #007bff;border-radius:8px;' +
+                    'padding:' + (NOTE_PAD - 6) + 'px;box-sizing:border-box;resize:none;' +
+                    'font-size:17px;line-height:1.4;font-family:"Segoe UI","Malgun Gothic",sans-serif;' +
+                    'background:' + paperFill + ';color:' + INK + ';overflow:hidden;';
+                document.body.appendChild(ta);
+                ta.focus();
+                ta.select();
+
+                let done = false;
+                function commit() {
+                    if (done) return;
+                    done = true;
+                    const v = ta.value.trim();
+                    tb.set('text', v === '' ? NOTE_PLACEHOLDER : v);
+                    tb.set('fill', v === '' ? INK_HINT : INK);
+                    if (tb.initDimensions) tb.initDimensions();
+                    note.dirty = true;
+                    note.setCoords();
+                    canvas.requestRenderAll();
+                    pushCanvas();
+                    ta.remove();
+                }
+                ta.addEventListener('blur', commit);
+                ta.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ta.blur(); }
+                    if (e.key === 'Escape') { ta.value = isPlaceholder ? '' : tb.text; ta.blur(); }
+                });
+            }
+            canvas.on('mouse:dblclick', (opt) => {
+                if (opt.target && opt.target.isNote) editNote(opt.target);
+            });
+
+            // 이미지 삽입
+            const fileUpload = document.getElementById('file-upload');
+            document.getElementById('btn-image-trigger').addEventListener('click', () => {
+                if (isLockedStatus) return;
+                fileUpload.click();
+            });
+            fileUpload.addEventListener('change', (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = (f) => {
+                    fabric.Image.fromURL(f.target.result, (img) => {
+                        img.scaleToWidth(250);
+                        img.set({ left: 150, top: 150, cornerColor: '#007bff' });
+                        canvas.add(img);
+                        canvas.renderAll();
+                    });
+                };
+                reader.readAsDataURL(file);
+            });
+
+            // 격자 배경
+            const gridOverlay = document.getElementById('grid-overlay');
+            document.getElementById('btn-toggle-grid').addEventListener('click', (e) => {
+                if (gridOverlay.style.display === 'block') {
+                    gridOverlay.style.display = 'none';
+                    e.target.classList.remove('active');
+                } else {
+                    gridOverlay.style.display = 'block';
+                    e.target.classList.add('active');
+                }
+            });
+
+            // 페이지 이동/추가
+            document.getElementById('btn-prev-page').addEventListener('click', () => goToPage(currentPage - 1));
+            document.getElementById('btn-next-page').addEventListener('click', () => goToPage(currentPage + 1));
+            document.getElementById('btn-add-page').addEventListener('click', () => {
+                if (isLockedStatus || !fbReady) return;
+                runTransaction(ref(db, `${WB}/totalPages`), (cur) => (cur || 1) + 1).then((res) => {
+                    const n = res.snapshot.val();
+                    totalPages = n;
+                    goToPage(n); // 추가한 사람은 새 페이지로 이동
+                });
+            });
+
+            // 강사 화면잠금 토글 (강사에게만 버튼이 보임)
+            document.getElementById('btn-lock').addEventListener('click', () => {
+                if (!fbReady) return;
+                set(ref(db, `${WB}/isLocked`), !isLockedStatus);
+            });
+
+            // 전체 초기화 — 모든 페이지 삭제 + 1페이지로
+            document.getElementById('btn-clear').addEventListener('click', () => {
+                if (!fbReady) return;
+                if (confirm('모든 페이지의 보드 데이터가 전부 삭제됩니다. 진행하시겠습니까?')) {
+                    set(ref(db, `${WB}/pages`), null);
+                    set(ref(db, `${WB}/totalPages`), 1);
+                    totalPages = 1;
+                    goToPage(1);
+                }
+            });
+
+            // PNG 저장
+            document.getElementById('btn-export').addEventListener('click', () => {
+                const dataURL = canvas.toDataURL({ format: 'png', quality: 1.0 });
+                const link = document.createElement('a');
+                link.download = `whiteboard-page-${currentPage}.png`;
+                link.href = dataURL;
+                link.click();
+            });
+
+            // 이미지 드래그&드롭
+            window.addEventListener('dragover', (e) => e.preventDefault());
+            window.addEventListener('drop', (e) => {
+                e.preventDefault();
+                if (isLockedStatus || e.dataTransfer.files.length === 0) return;
+                const file = e.dataTransfer.files[0];
+                if (file.type.startsWith('image/')) {
+                    const reader = new FileReader();
+                    reader.onload = (f) => {
+                        fabric.Image.fromURL(f.target.result, (img) => {
+                            img.scaleToWidth(200);
+                            img.set({ left: e.clientX, top: e.clientY - 60 });
+                            canvas.add(img);
+                            canvas.renderAll();
+                        });
+                    };
+                    reader.readAsDataURL(file);
+                }
+            });
+        }
+
+        // ── 부팅 ───────────────────────────────────────────────────────────
+        buildCanvas();
+        initUIEvents();
+        document.getElementById('btn-lock').style.display = isInstructor ? '' : 'none';
+        updatePageIndicator();
+
+        if (configUnset()) {
+            const banner = document.getElementById('config-banner');
+            banner.textContent = '⚠️ Firebase 키 미설정 — firebase-config.js에 키를 넣어야 실시간 동기화가 켜집니다 (지금은 이 화면에서 혼자만 그릴 수 있어요)';
+            banner.style.display = 'block';
+        } else {
+            const app = initializeApp(firebaseConfig);
+            db = getDatabase(app);
+            auth = getAuth(app);
+            let started = false;
+            onAuthStateChanged(auth, (user) => {
+                if (user) {
+                    if (!started) { started = true; startSync(); }
+                } else {
+                    signInAnonymously(auth).catch((err) => {
+                        const banner = document.getElementById('config-banner');
+                        banner.textContent = '⚠️ Firebase 익명 로그인 실패 — 콘솔에서 Authentication > 익명 로그인을 켜주세요. (' + err.code + ')';
+                        banner.style.display = 'block';
+                    });
+                }
+            });
+        }
+    </script>
+</body>
+</html>
