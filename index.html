@@ -108,9 +108,8 @@
 
         const WB = 'whiteboard';                 // 모든 보드 데이터가 들어가는 루트 경로
         const CLIENT_ID = 'c_' + Math.random().toString(36).slice(2, 10);
-        // 강사 진입: ?mode=admin (표준). 기존 /admin 경로, #admin, ?admin 도 계속 동작.
+        // 배포: /admin 경로 → 강사. 로컬 테스트: #admin 또는 ?admin 도 강사로 인정.
         const isInstructor =
-            new URLSearchParams(location.search).get('mode') === 'admin' ||
             /(^|\/)admin\/?$/.test(location.pathname) ||
             location.hash.toLowerCase().includes('admin') ||
             new URLSearchParams(location.search).has('admin');
